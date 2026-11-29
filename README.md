@@ -61,3 +61,20 @@ does not add these standalone tests to the consumer build.
 The core is MIT licensed. SuperZazu-derived semantic helpers retain Nicolas
 Allemand's attribution and the complete notice in `LICENSES/SUPERZAZU-MIT.txt`.
 See [LICENSE-SCOPE.md](LICENSE-SCOPE.md) and [PROVENANCE.md](PROVENANCE.md).
+
+## Used by
+
+Public repositories that pin this core as a submodule today:
+
+- [segagenesisrecomp](https://github.com/mstan/segagenesisrecomp) — Sega Genesis / Mega Drive
+- [smsggrecomp](https://github.com/mstan/smsggrecomp) — Sega Master System / Game Gear
+
+---
+
+<p align="center">
+  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/Ad9BwSzctP"><img src=".github/raid-discord.png" alt="Join the Retro AI Development (R.A.I.D.) Discord" width="200"></a>
+</p>
