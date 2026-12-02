@@ -28,3 +28,17 @@ The current SMS/GG WZ writes for mutable absolute and indexed memory operands
 are retained alongside the qualified mutable jump and ALU shapes. These
 frontend and integration changes are Matthew Stanley contributions under MIT;
 all existing third-party notices remain applicable.
+
+## Archived extraction candidate
+
+Candidate: mstan/z80-recomp-core-candidate-20261124.
+Root snapshot: 5f36f79d6b2653149a30834148b9cacce16ce6b7.
+
+The candidate is fully absorbed or superseded as of d2f0fcee54727f8dffb847c891765e2106868ef0.
+The historical extraction qualification is retained in QUALIFICATION.md.
+Current implementation and licence/provenance statements supersede the
+candidate snapshot; existing licence grants and third-party notices are
+unchanged.
+The older temporary-file step emitter is superseded by emit_transaction and
+the reusable scratch APIs in src/z80_codegen.c. Guarded mutable operand
+handling from the later candidate commits is retained.
