@@ -1,9 +1,19 @@
-# Additional permissions for z80-recomp-core
+# Historical additional permissions for z80-recomp-core
 
 Copyright (c) 2026 Matthew Stanley
 
-z80-recomp-core is licensed under the
-[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
+Current z80-recomp-core releases are licensed under the MIT License in
+[LICENSE](LICENSE). MIT permits commercial use without these additional
+permissions.
+
+The historical grant below remains available for all versions and uses it
+already covers. It imposes no conditions on uses independently permitted by MIT.
+Within that grant, `LICENSE` means the
+[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0),
+rather than the current MIT license. References to current, earlier, and future
+versions below retain the scope of the original grant; they do not classify
+current repository releases as PolyForm Noncommercial.
+
 The permissions below are a separate grant in addition to that license; they
 do not change its standard text.
 
