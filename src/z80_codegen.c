@@ -25,7 +25,24 @@ typedef struct {
     const char *idx;        /* "s->ix" / "s->iy" under DD/FD, else NULL */
     bool        uses_disp;  /* DD/FD memory form ((IX+d)) */
     int         disp;
+    bool        live_operands;
 } OpCtx;
+
+/* The opcode is decoded once by the build host. Live cases substitute only
+ * operand values in the same native lowering; they never decode at runtime. */
+static const char *immediate_expr(const Z80Insn *in, bool live, unsigned bits){
+    if (live) return "_operand";
+    char *value = sbuf();
+    if (bits == 8) snprintf(value, SBSZ, "0x%02X", (uint8_t)in->imm);
+    else snprintf(value, SBSZ, "0x%04X", in->imm);
+    return value;
+}
+static const char *displacement_expr(const Z80Insn *in, bool live){
+    if (live) return "_disp";
+    char *value = sbuf();
+    snprintf(value, SBSZ, "%d", in->disp);
+    return value;
+}
 
 /* Does this (unprefixed) base opcode reference (HL)? (Mirror of the decoder's
  * predicate; under DD/FD the same set become (IX+d)/(IY+d).) */
@@ -203,7 +220,7 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
     int x=op>>6, y=(op>>3)&7, z=op&7, p=(op>>4)&3, q=(op>>3)&1;
 
     if (uses_hlmem(op)){
-        if (c->idx) fprintf(o,"        uint16_t ea = (uint16_t)(%s + (%d));\n", c->idx, c->disp);
+        if (c->idx) fprintf(o,"        uint16_t ea = (uint16_t)(%s + (%s));\n", c->idx, displacement_expr(in,c->live_operands));
         else        fprintf(o,"        uint16_t ea = z80_hl(s);\n");
     }
 
@@ -215,8 +232,7 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
             return;
         }
         if (z==1){
-            if (q==0){ char v[32]; snprintf(v,sizeof v,"0x%04X", in->imm);
-                       fprintf(o,"        %s\n", rpw(c,p,v)); }
+            if (q==0){ fprintf(o,"        %s\n", rpw(c,p,immediate_expr(in,c->live_operands,16))); }
             else { char v[160]; snprintf(v,sizeof v,"z80_add16(s, %s, %s)",
                        c->idx ? c->idx : "z80_hl(s)", rpr(c,p));
                    fprintf(o,"        %s\n", rpw(c,2,v)); }
@@ -226,14 +242,14 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
             if (q==0){
                 if (p==0) fprintf(o,"        sms_write8(z80_bc(s), s->a);\n");
                 else if (p==1) fprintf(o,"        sms_write8(z80_de(s), s->a);\n");
-                else if (p==2) fprintf(o,"        sms_write16(0x%04X, %s);\n", in->imm, c->idx ? c->idx : "z80_hl(s)");
-                else fprintf(o,"        sms_write8(0x%04X, s->a);\n", in->imm);
+                else if (p==2) fprintf(o,"        sms_write16(%s, %s);\n", immediate_expr(in,c->live_operands,16), c->idx ? c->idx : "z80_hl(s)");
+                else fprintf(o,"        sms_write8(%s, s->a);\n", immediate_expr(in,c->live_operands,16));
             } else {
                 if (p==0) fprintf(o,"        s->a = sms_read8(z80_bc(s));\n");
                 else if (p==1) fprintf(o,"        s->a = sms_read8(z80_de(s));\n");
-                else if (p==2){ char v[40]; snprintf(v,sizeof v,"sms_read16(0x%04X)", in->imm);
+                else if (p==2){ char v[64]; snprintf(v,sizeof v,"sms_read16(%s)", immediate_expr(in,c->live_operands,16));
                                 fprintf(o,"        %s\n", rpw(c,2,v)); }
-                else fprintf(o,"        s->a = sms_read8(0x%04X);\n", in->imm);
+                else fprintf(o,"        s->a = sms_read8(%s);\n", immediate_expr(in,c->live_operands,16));
             }
             return;
         }
@@ -243,8 +259,7 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
                    fprintf(o,"        %s\n", r8w(c,y,v)); return; }
         if (z==5){ char v[160]; snprintf(v,sizeof v,"z80_dec8(s, %s)", r8r(c,y));
                    fprintf(o,"        %s\n", r8w(c,y,v)); return; }
-        if (z==6){ char v[32]; snprintf(v,sizeof v,"0x%02X", (uint8_t)in->imm);
-                   fprintf(o,"        %s\n", r8w(c,y,v)); return; }
+        if (z==6){ fprintf(o,"        %s\n", r8w(c,y,immediate_expr(in,c->live_operands,8))); return; }
         /* z==7 */{
             static const char *R[8] = {"z80_rlca","z80_rrca","z80_rla","z80_rra",
                                        "z80_daa","z80_cpl","z80_scf","z80_ccf"};
@@ -277,8 +292,8 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
     if (z==2) cg_fail(in);                  /* JP cc */
     if (z==3){
         if (y==0 || y==1) cg_fail(in);      /* JP nn / CB prefix */
-        if (y==2){ fprintf(o,"        sms_io_out(0x%02X, s->a);\n", (uint8_t)in->imm); return; }
-        if (y==3){ fprintf(o,"        s->a = sms_io_in(0x%02X);\n", (uint8_t)in->imm); return; }
+        if (y==2){ fprintf(o,"        sms_io_out(%s, s->a);\n", immediate_expr(in,c->live_operands,8)); return; }
+        if (y==3){ fprintf(o,"        s->a = sms_io_in(%s);\n", immediate_expr(in,c->live_operands,8)); return; }
         if (y==4){ const char *hl = c->idx ? c->idx : "z80_hl(s)";
                    fprintf(o,"        { uint16_t t = sms_read16(s->sp); sms_write16(s->sp, %s); %s s->wz = t; }\n",
                            hl, rpw(c,2,"t")); return; }
@@ -291,14 +306,14 @@ static void emit_plain(FILE *o, const Z80Insn *in, const OpCtx *c){
         if (q==0){ fprintf(o,"        s->sp = (uint16_t)(s->sp - 2); sms_write16(s->sp, %s);\n", rp2r(c,p)); return; }
         cg_fail(in);                        /* CALL nn / DD/ED/FD prefix */
     }
-    if (z==6){ char v[32]; snprintf(v,sizeof v,"0x%02X", (uint8_t)in->imm); emit_alu(o,y,v); return; }
+    if (z==6){ emit_alu(o,y,immediate_expr(in,c->live_operands,8)); return; }
     cg_fail(in);                            /* z==7 RST: control flow */
 }
 
 /* ---- CB group ---- */
 static void emit_cb(FILE *o, const Z80Insn *in){
     uint8_t op=in->opcode; int x=op>>6, y=(op>>3)&7, z=op&7;
-    OpCtx c = {NULL,false,0};
+    OpCtx c = {NULL,false,0,false};
     if (z==6) fprintf(o,"        uint16_t ea = z80_hl(s);\n");
     static const char *R[8] = {"z80_rlc","z80_rrc","z80_rl","z80_rr","z80_sla","z80_sra","z80_sll","z80_srl"};
     if (x==0){ char v[160]; snprintf(v,sizeof v,"%s(s, %s)", R[y], r8r(&c,z));
@@ -314,9 +329,9 @@ static void emit_cb(FILE *o, const Z80Insn *in){
 }
 
 /* ---- DDCB / FDCB group: op on (IX+d)/(IY+d), undocumented register copy ---- */
-static void emit_ddcb(FILE *o, const Z80Insn *in, const char *idx){
+static void emit_ddcb(FILE *o, const Z80Insn *in, const char *idx, bool live){
     uint8_t op=in->opcode; int x=op>>6, y=(op>>3)&7, z=op&7;
-    fprintf(o,"        uint16_t ea = (uint16_t)(%s + (%d));\n", idx, in->disp);
+    fprintf(o,"        uint16_t ea = (uint16_t)(%s + (%s));\n", idx, displacement_expr(in,live));
     fprintf(o,"        uint8_t v = sms_read8(ea);\n");
     if (x==1){ fprintf(o,"        z80_bit(s, %d, v, (uint8_t)(ea >> 8));\n", y); return; }
     static const char *R[8] = {"z80_rlc","z80_rrc","z80_rl","z80_rr","z80_sla","z80_sra","z80_sll","z80_srl"};
@@ -378,9 +393,9 @@ static void emit_block(FILE *o, uint8_t op){
 }
 
 /* ---- ED group ---- */
-static void emit_ed(FILE *o, const Z80Insn *in){
+static void emit_ed(FILE *o, const Z80Insn *in, bool live){
     uint8_t op = in->opcode;
-    OpCtx c0 = {NULL,false,0};
+    OpCtx c0 = {NULL,false,0,false};
     /* IN r,(C) / IN (C) */
     if ((op&0xC7)==0x40){ int r=(op>>3)&7;
         fprintf(o,"        { uint8_t v = sms_io_in(s->c); ");
@@ -398,9 +413,9 @@ static void emit_ed(FILE *o, const Z80Insn *in){
         fprintf(o,"        z80_set_hl(s, z80_adc16(s, z80_hl(s), %s));\n", rpr(&c0,p)); return; }
     /* LD (nn),rp */
     if ((op&0xCF)==0x43){ int p=(op>>4)&3;
-        fprintf(o,"        sms_write16(0x%04X, %s);\n", in->imm, rpr(&c0,p)); return; }
+        fprintf(o,"        sms_write16(%s, %s);\n", immediate_expr(in,live,16), rpr(&c0,p)); return; }
     /* LD rp,(nn) */
-    if ((op&0xCF)==0x4B){ int p=(op>>4)&3; char v[40]; snprintf(v,sizeof v,"sms_read16(0x%04X)", in->imm);
+    if ((op&0xCF)==0x4B){ int p=(op>>4)&3; char v[64]; snprintf(v,sizeof v,"sms_read16(%s)", immediate_expr(in,live,16));
         fprintf(o,"        %s\n", rpw(&c0,p,v)); return; }
     /* NEG */
     if ((op&0xC7)==0x44){ fprintf(o,"        z80_neg(s);\n"); return; }
@@ -435,16 +450,16 @@ static void emit_ed(FILE *o, const Z80Insn *in){
 }
 
 /* ---- one non-control instruction ---- */
-static void emit_op(FILE *o, const Z80Insn *in){
+static void emit_op(FILE *o, const Z80Insn *in, bool live){
     if (in->is_halt){ fprintf(o,"        sms_halt();\n"); return; }
     switch (in->prefix){
         case Z80_PFX_CB:   emit_cb(o,in); break;
-        case Z80_PFX_DDCB: emit_ddcb(o,in,"s->ix"); break;
-        case Z80_PFX_FDCB: emit_ddcb(o,in,"s->iy"); break;
-        case Z80_PFX_ED:   emit_ed(o,in); break;
-        case Z80_PFX_DD:   { OpCtx c={"s->ix", in->uses_disp, in->disp}; emit_plain(o,in,&c); break; }
-        case Z80_PFX_FD:   { OpCtx c={"s->iy", in->uses_disp, in->disp}; emit_plain(o,in,&c); break; }
-        default:           { OpCtx c={NULL,false,0}; emit_plain(o,in,&c); break; }
+        case Z80_PFX_DDCB: emit_ddcb(o,in,"s->ix",live); break;
+        case Z80_PFX_FDCB: emit_ddcb(o,in,"s->iy",live); break;
+        case Z80_PFX_ED:   emit_ed(o,in,live); break;
+        case Z80_PFX_DD:   { OpCtx c={"s->ix", in->uses_disp, in->disp,live}; emit_plain(o,in,&c); break; }
+        case Z80_PFX_FD:   { OpCtx c={"s->iy", in->uses_disp, in->disp,live}; emit_plain(o,in,&c); break; }
+        default:           { OpCtx c={NULL,false,0,live}; emit_plain(o,in,&c); break; }
     }
 }
 
@@ -469,8 +484,11 @@ static void emit_flat_repeat(FILE *o, const Z80Insn *in, uint16_t addr,
     fprintf(o, "        else { s->cyc += 16; s->pc = 0x%04X; }\n", next);
 }
 
-static void emit_flat_cf(FILE *o, const Z80Insn *in, uint16_t next)
+static void emit_flat_cf(FILE *o, const Z80Insn *in, uint16_t next, bool live)
 {
+    char constant_target[16];
+    snprintf(constant_target,sizeof constant_target,"0x%04X",in->target);
+    const char *target = live && in->imm_bits ? "_target" : constant_target;
     switch (in->cf) {
     case Z80_CF_RET:
         if (in->prefix == Z80_PFX_ED)
@@ -488,7 +506,7 @@ static void emit_flat_cf(FILE *o, const Z80Insn *in, uint16_t next)
 
     case Z80_CF_JUMP:
         if (in->has_target) {
-            fprintf(o, "        s->pc = 0x%04X;\n", in->target);
+            fprintf(o, "        s->pc = %s;\n", target);
         } else {
             const char *idx = (in->prefix == Z80_PFX_DD) ? "s->ix"
                             : (in->prefix == Z80_PFX_FD) ? "s->iy"
@@ -498,28 +516,28 @@ static void emit_flat_cf(FILE *o, const Z80Insn *in, uint16_t next)
         break;
 
     case Z80_CF_JUMP_COND:
-        if (in->prefix == Z80_PFX_NONE && in->opcode == 0x10) {
+        if (in->opcode == 0x10) {
             fprintf(o, "        s->b = (uint8_t)(s->b - 1);\n");
-            fprintf(o, "        if (s->b != 0) { s->cyc += 5; s->pc = 0x%04X; }\n",
-                    in->target);
-        } else if (in->prefix == Z80_PFX_NONE && (in->opcode & 0xE7) == 0x20) {
-            fprintf(o, "        if (%s) { s->cyc += 5; s->pc = 0x%04X; }\n",
-                    cond((in->opcode >> 3) & 3), in->target);
+            fprintf(o, "        if (s->b != 0) { s->cyc += 5; s->pc = %s; }\n",
+                    target);
+        } else if ((in->opcode & 0xE7) == 0x20) {
+            fprintf(o, "        if (%s) { s->cyc += 5; s->pc = %s; }\n",
+                    cond((in->opcode >> 3) & 3), target);
         } else {
-            fprintf(o, "        if (%s) s->pc = 0x%04X;\n",
-                    cond((in->opcode >> 3) & 7), in->target);
+            fprintf(o, "        if (%s) s->pc = %s;\n",
+                    cond((in->opcode >> 3) & 7), target);
         }
         break;
 
     case Z80_CF_CALL:
-        fprintf(o, "        s->sp = (uint16_t)(s->sp - 2); sms_write16(s->sp, 0x%04X); s->pc = 0x%04X;\n",
-                next, in->target);
+        fprintf(o, "        s->sp = (uint16_t)(s->sp - 2); sms_write16(s->sp, 0x%04X); s->pc = %s;\n",
+                next, target);
         break;
 
     case Z80_CF_CALL_COND: {
         int cc = (in->opcode >> 3) & 7;
-        fprintf(o, "        if (%s) { s->cyc += 7; s->sp = (uint16_t)(s->sp - 2); sms_write16(s->sp, 0x%04X); s->pc = 0x%04X; }\n",
-                cond(cc), next, in->target);
+        fprintf(o, "        if (%s) { s->cyc += 7; s->sp = (uint16_t)(s->sp - 2); sms_write16(s->sp, 0x%04X); s->pc = %s; }\n",
+                cond(cc), next, target);
         break;
     }
 
@@ -528,7 +546,7 @@ static void emit_flat_cf(FILE *o, const Z80Insn *in, uint16_t next)
     }
 }
 
-static void emit_flat_body(FILE *o, const Z80Insn *in, uint16_t addr)
+static void emit_flat_body(FILE *o, const Z80Insn *in, uint16_t addr, bool live)
 {
     uint16_t next = (uint16_t)(addr + in->length);
     fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + %d) & 0x7f));\n",
@@ -543,9 +561,9 @@ static void emit_flat_body(FILE *o, const Z80Insn *in, uint16_t addr)
         if (in->is_halt) {
             fprintf(o, "        s->halted = true;\n");
         } else if (in->cf == Z80_CF_NONE) {
-            emit_op(o, in);
+            emit_op(o, in, live);
         } else {
-            emit_flat_cf(o, in, next);
+            emit_flat_cf(o, in, next, live);
         }
     }
 }
@@ -553,97 +571,101 @@ static void emit_flat_body(FILE *o, const Z80Insn *in, uint16_t addr)
 
 static bool emit_flat_live_operands(FILE *o, const Z80Insn *in, uint16_t addr)
 {
-    if (in->prefix == Z80_PFX_NONE && in->length == 3 &&
-        (in->opcode & 0xC7) == 0xC2) {
-        fprintf(o, "        if (sms_read8(0x%04X) == 0x%02X) {\n", addr, in->opcode);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 1) & 0x7f));\n");
-        fprintf(o, "        s->pc = 0x%04X;\n", (uint16_t)(addr + 3));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        fprintf(o, "        uint16_t target = sms_read16(0x%04X);\n", (uint16_t)(addr + 1));
-        fprintf(o, "        if (%s) s->pc = target;\n", cond((in->opcode >> 3) & 7));
-        fprintf(o, "            return;\n        }\n");
-        return true;
+    if (in->illegal || (in->imm_bits != 0 && in->imm_bits != 8 && in->imm_bits != 16))
+        return false;
+    if (!in->imm_bits && !in->uses_disp)
+        return false;
+
+    /* Repeated/ignored prefix streams can exceed the compact decoder record.
+     * Never mistake an opcode byte for a mutable operand in such a record. */
+    unsigned opcode_bytes = in->prefix == Z80_PFX_NONE ? 1u : 2u;
+    switch (in->prefix) {
+    case Z80_PFX_NONE:
+        if (in->raw[0] != in->opcode) return false;
+        break;
+    case Z80_PFX_CB:
+    case Z80_PFX_ED:
+    case Z80_PFX_DD:
+    case Z80_PFX_FD: {
+        const uint8_t prefix = in->prefix == Z80_PFX_CB ? 0xCB :
+                               in->prefix == Z80_PFX_ED ? 0xED :
+                               in->prefix == Z80_PFX_DD ? 0xDD : 0xFD;
+        if (in->raw[0] != prefix || in->raw[1] != in->opcode) return false;
+        break;
     }
-    if (in->prefix == Z80_PFX_NONE && in->length == 3 && in->opcode == 0xC3) {
-        fprintf(o, "        if (sms_read8(0x%04X) == 0xC3) {\n", addr);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 1) & 0x7f));\n");
-        fprintf(o, "        s->pc = sms_read16(0x%04X);\n", (uint16_t)(addr + 1));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        fprintf(o, "            return;\n        }\n");
-        return true;
+    case Z80_PFX_DDCB:
+    case Z80_PFX_FDCB:
+        if (in->raw[0] != (in->prefix == Z80_PFX_DDCB ? 0xDD : 0xFD) ||
+            in->raw[1] != 0xCB || in->raw[3] != in->opcode) return false;
+        opcode_bytes = 3;
+        break;
+    default: return false;
     }
-    if (in->prefix == Z80_PFX_NONE && in->length == 3 &&
+
+    const unsigned immediate_bytes = in->imm_bits / 8;
+    if (opcode_bytes + immediate_bytes + (in->uses_disp ? 1u : 0u) != in->length)
+        return false;
+    if (immediate_bytes >= in->length)
+        return false;
+    const unsigned immediate_at = in->length - immediate_bytes;
+    const bool indexed = in->prefix == Z80_PFX_DD || in->prefix == Z80_PFX_FD ||
+                         in->prefix == Z80_PFX_DDCB || in->prefix == Z80_PFX_FDCB;
+    if (in->uses_disp && (!indexed || in->length < 3))
+        return false;
+    if ((in->prefix == Z80_PFX_DDCB || in->prefix == Z80_PFX_FDCB) &&
+        (in->length != 4 || immediate_bytes))
+        return false;
+    if (immediate_bytes && immediate_at < (in->prefix == Z80_PFX_NONE ? 1u : 2u))
+        return false;
+
+    unsigned operands = 0;
+    if (in->uses_disp) operands |= 1u << 2;
+    for (unsigned i = 0; i < immediate_bytes; ++i) operands |= 1u << (immediate_at + i);
+    if (in->uses_disp && immediate_bytes && immediate_at <= 2)
+        return false;
+
+    fputs("        if (", o);
+    unsigned guards = 0;
+    for (unsigned i = 0; i < in->length; ++i) {
+        if (operands & (1u << i)) continue;
+        fprintf(o, "%ssms_read8(0x%04X) == 0x%02X", guards++ ? " && " : "",
+                (uint16_t)(addr + i), in->raw[i]);
+    }
+    if (!guards) return false;
+    fputs(") {\n", o);
+    if (immediate_bytes)
+        fprintf(o, "        const uint16_t _operand = sms_read%u(0x%04X);\n",
+                in->imm_bits, (uint16_t)(addr + immediate_at));
+    if (in->uses_disp) {
+        fprintf(o, "        const int8_t _disp = (int8_t)sms_read8(0x%04X);\n",
+                (uint16_t)(addr + 2));
+        fprintf(o, "        s->wz = (uint16_t)(%s + _disp);\n",
+                in->prefix == Z80_PFX_DD || in->prefix == Z80_PFX_DDCB ? "s->ix" : "s->iy");
+    }
+    if (in->has_target && immediate_bytes) {
+        if (in->imm_bits == 8)
+            fprintf(o, "        const uint16_t _target = (uint16_t)(0x%04X + (int8_t)_operand);\n",
+                    (uint16_t)(addr + in->length));
+        else
+            fputs("        const uint16_t _target = _operand;\n", o);
+    }
+
+    emit_flat_body(o, in, addr, true);
+    /* Keep the memory-pointer results of the previous live load/store cases.
+     * Indexed operations set it before the shared operation lowering above. */
+    if (in->prefix == Z80_PFX_NONE &&
         (in->opcode == 0x22 || in->opcode == 0x2A ||
          in->opcode == 0x32 || in->opcode == 0x3A)) {
-        fprintf(o, "        if (sms_read8(0x%04X) == 0x%02X) {\n", addr,
-                in->opcode);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 1) & 0x7f));\n");
-        fprintf(o, "        s->pc = 0x%04X;\n", (uint16_t)(addr + 3));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        fprintf(o, "        uint16_t nn = sms_read16(0x%04X);\n",
-                (uint16_t)(addr + 1));
-        switch (in->opcode) {
-        case 0x22: fprintf(o, "        sms_write16(nn, z80_hl(s));\n"); break;
-        case 0x2A: fprintf(o, "        z80_set_hl(s, sms_read16(nn));\n"); break;
-        case 0x32: fprintf(o, "        sms_write8(nn, s->a);\n"); break;
-        case 0x3A: fprintf(o, "        s->a = sms_read8(nn);\n"); break;
-        }
         if (in->opcode == 0x32)
-            fprintf(o, "        s->wz = (uint16_t)((s->a << 8) | ((nn + 1) & 0xff));\n");
+            fputs("        s->wz = (uint16_t)((s->a << 8) | ((_operand + 1) & 0xff));\n", o);
         else
-            fprintf(o, "        s->wz = (uint16_t)(nn + 1);\n");
-        fprintf(o, "            return;\n        }\n");
-        return true;
+            fputs("        s->wz = (uint16_t)(_operand + 1);\n", o);
+    } else if (in->prefix == Z80_PFX_ED && in->imm_bits == 16 &&
+               ((in->opcode & 0xCF) == 0x43 || (in->opcode & 0xCF) == 0x4B)) {
+        fputs("        s->wz = (uint16_t)(_operand + 1);\n", o);
     }
-
-    if (in->prefix == Z80_PFX_NONE && in->length == 2 &&
-        (in->opcode & 0xC7) == 0xC6) {
-        char value[40];
-        snprintf(value, sizeof value, "sms_read8(0x%04X)", (uint16_t)(addr + 1));
-        fprintf(o, "        if (sms_read8(0x%04X) == 0x%02X) {\n", addr, in->opcode);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 1) & 0x7f));\n");
-        fprintf(o, "        s->pc = 0x%04X;\n", (uint16_t)(addr + 2));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        emit_alu(o, (in->opcode >> 3) & 7, value);
-        fprintf(o, "            return;\n        }\n");
-        return true;
-    }
-
-    if (in->prefix == Z80_PFX_NONE && (in->opcode & 0xC7) == 0x06 &&
-        in->length == 2) {
-        int y = (in->opcode >> 3) & 7;
-        OpCtx c = {NULL, false, 0};
-        char value[40];
-        snprintf(value, sizeof value, "sms_read8(0x%04X)", (uint16_t)(addr + 1));
-        fprintf(o, "        if (sms_read8(0x%04X) == 0x%02X) {\n", addr,
-                in->opcode);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 1) & 0x7f));\n");
-        fprintf(o, "        s->pc = 0x%04X;\n", (uint16_t)(addr + 2));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        if (y == 6) fprintf(o, "        uint16_t ea = z80_hl(s);\n");
-        fprintf(o, "        %s\n", r8w(&c, y, value));
-        fprintf(o, "            return;\n        }\n");
-        return true;
-    }
-
-    if ((in->prefix == Z80_PFX_DD || in->prefix == Z80_PFX_FD) &&
-        in->uses_disp && in->length == 3 &&
-        (in->opcode >> 6) == 2 && (in->opcode & 7) == 6) {
-        const char *idx = in->prefix == Z80_PFX_DD ? "s->ix" : "s->iy";
-        int alu = (in->opcode >> 3) & 7;
-        fprintf(o, "        if (sms_read8(0x%04X) == 0x%02X && sms_read8(0x%04X) == 0x%02X) {\n",
-                addr, in->raw[0], (uint16_t)(addr + 1), in->opcode);
-        fprintf(o, "        s->r = (uint8_t)((s->r & 0x80) | ((s->r + 2) & 0x7f));\n");
-        fprintf(o, "        s->pc = 0x%04X;\n", (uint16_t)(addr + 3));
-        fprintf(o, "        s->cyc += %d;\n", cyc_base(in));
-        fprintf(o, "        uint16_t ea = (uint16_t)(%s + (int8_t)sms_read8(0x%04X));\n",
-                idx, (uint16_t)(addr + 2));
-        fprintf(o, "        s->wz = ea;\n");
-        emit_alu(o, alu, "sms_read8(ea)");
-        fprintf(o, "            return;\n        }\n");
-        return true;
-    }
-    return false;
+    fputs("            return;\n        }\n", o);
+    return true;
 }
 
 static Z80EmitResult emit_transaction(FILE *output,FILE *scratch,
@@ -655,9 +677,9 @@ static Z80EmitResult emit_transaction(FILE *output,FILE *scratch,
  clearerr(scratch);
  if(fseek(scratch,0,SEEK_SET))return Z80_EMIT_IO;
  if(setjmp(emitter_escape))return Z80_EMIT_UNSUPPORTED;
- if(live==2)emit_op(scratch,in);
+ if(live==2)emit_op(scratch,in,false);
  else if(live){if(!emit_flat_live_operands(scratch,in,address))return Z80_EMIT_UNSUPPORTED;}
- else emit_flat_body(scratch,in,address);
+ else emit_flat_body(scratch,in,address,false);
  if(ferror(scratch)||fflush(scratch))return Z80_EMIT_IO;
  const long length=ftell(scratch);
  if(length<0||fseek(scratch,0,SEEK_SET))return Z80_EMIT_IO;

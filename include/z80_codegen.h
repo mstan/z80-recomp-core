@@ -24,7 +24,8 @@ Z80EmitResult z80_emit_step_body(FILE *,const Z80Insn *,uint16_t address);
  * differs from output; neither is closed. Old scratch tail bytes are excluded.
  * This avoids exhausting host temporary-name pools for large generations. */
 Z80EmitResult z80_emit_step_body_with_scratch(FILE *output,FILE *scratch,const Z80Insn *,uint16_t address);
-/* Emit a guarded native case for supported mutable operand templates.
+/* Emit a guarded native case for mutable immediate/displacement operands in
+ * the existing native instruction lowering, including relative control flow.
  * Opcode shape stays statically decoded; only operands are read live.
  * Unsupported shapes leave output untouched and use the ordinary guarded case. */
 Z80EmitResult z80_emit_live_operand_case(FILE *,const Z80Insn *,uint16_t address);
